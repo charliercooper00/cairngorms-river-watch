@@ -19,21 +19,23 @@ ui <- page_sidebar(
     selectInput("catchment", "Catchment", choices = "All"),
     selectInput("station", "Station", choices = NULL),
     sliderInput("days", "Days to show", min = 1, max = 30, value = 7),
+    radioButtons("chart_mode", "Chart mode", choices = c("Annual context" = "annual", "Recent changes" = "recent"), selected = "annual"),
     downloadButton("download", "Download readings (CSV)"),
     hr(),
     uiOutput("last_updated"),
-    actionButton("refresh", "Reload from database", icon = icon("rotate")),
+    actionButton("refresh", "Reload dashboard data", icon = icon("rotate")),
     p(class = "small text-muted mt-3",
       "Status compares the latest level with SEPA's median annual minimum and",
       "maximum at each gauge. A rough guide only: burns you cross on the hill",
       "can rise much faster than the gauged rivers. Data: SEPA.")
   ),
 
+  tags$head(tags$style(HTML(".value-box { min-height: 105px; } .value-box .value-box-area { padding-top: .6rem; padding-bottom: .6rem; }"))),
   layout_columns(
     col_widths = c(3, 3, 3, 3),
-    value_box("Stations", textOutput("n_stations"), theme = "secondary"),
-    value_box("High / very high", textOutput("n_high"), theme = "warning"),
-    value_box("Rising now", textOutput("n_rising"), theme = "info"),
+    value_box("Stations with readings", textOutput("n_stations"), textOutput("n_monitored"), theme = "secondary"),
+    uiOutput("high_box"),
+    uiOutput("rising_box"),
     value_box("Latest reading (UTC)", textOutput("latest_time"), textOutput("latest_date"), theme = "light")
   ),
   layout_columns(
@@ -41,7 +43,8 @@ ui <- page_sidebar(
     card(card_header("Latest levels"), leafletOutput("map", height = 450)),
     card(card_header(textOutput("plot_title")),
          plotOutput("plot", height = 340),
-         textOutput("summary"))
+         textOutput("summary"), p(class = "small", textOutput("coverage")),
+         p(class = "small", role = "status", textOutput("freshness")))
   ),
   card(card_header("All stations"), tableOutput("table"))
 )
@@ -75,7 +78,8 @@ server <- function(input, output, session) {
     current <- isolate(input$station)
     updateSelectInput(session, "station",
                       choices = setNames(d$station_no, d$station_name),
-                      selected = if (!is.null(current) && current %in% d$station_no) current else d$station_no[1])
+                      selected = if (!is.null(current) && current %in% d$station_no) current
+                                 else if (nrow(d) > 0) d$station_no[1] else character(0))
   })
 
   # Clicking a map marker selects that station
@@ -96,27 +100,29 @@ server <- function(input, output, session) {
 
   # ---- value boxes ----
   output$n_stations  <- renderText(nrow(filtered()))
-  output$n_high      <- renderText(sum(filtered()$status %in% c("High", "Very high")))
-  output$n_rising    <- renderText(sum(filtered()$trend == "Rising"))
-  output$latest_time <- renderText(format(max(filtered()$time), "%H:%M"))
-  output$latest_date <- renderText(format(max(filtered()$time), "%d %b %Y"))
+  output$n_monitored <- renderText(paste("of", get_station_count(db_path, input$catchment), "monitored stations"))
+  output$high_box <- renderUI({ n <- sum(filtered()$status %in% c("High", "Very high")); value_box("High / very high", n, theme = if (n == 0) "secondary" else "warning") })
+  output$rising_box <- renderUI({ n <- sum(filtered()$trend == "Rising"); value_box("Rising", n, theme = if (n == 0) "secondary" else "info") })
+  output$latest_time <- renderText({ d <- filtered(); if (nrow(d) == 0) "—" else format(max(d$time), "%H:%M") })
+  output$latest_date <- renderText({ d <- filtered(); if (nrow(d) == 0) "No usable readings" else format(max(d$time), "%d %b %Y") })
 
   output$last_updated <- renderUI({
     reload()
     run <- get_last_run(db_path)
     if (nrow(run) == 0) return(NULL)
-    p(class = "small", strong("Last pipeline run: "), run$run_at, " UTC (", run$status, ")")
+    p(class = "small", strong("Last database update attempt: "), run$run_at, " UTC (", run$status, "). Observation times are shown separately.")
   })
 
   # ---- map ----
   output$map <- renderLeaflet({
     d <- filtered()
+    validate(need(nrow(d) > 0, "No usable readings yet. Check the latest pipeline run, then reload."))
     pal <- colorFactor(unname(STATUS_COLOURS), levels = names(STATUS_COLOURS))
     leaflet(d) |>
       addProviderTiles(providers$OpenTopoMap) |>
       addCircleMarkers(
         lng = ~longitude, lat = ~latitude, layerId = ~station_no,
-        radius = 9, stroke = TRUE, color = "white", weight = 2,
+        radius = 11, stroke = TRUE, color = "#182b35", weight = 3,
         fillColor = ~pal(status), fillOpacity = 0.9,
         label = ~sprintf("%s: %.2f m %s (%s)", station_name, level, arrow, status)
       ) |>
@@ -133,10 +139,12 @@ server <- function(input, output, session) {
   output$plot <- renderPlot({
     r <- readings()
     validate(need(nrow(r) > 0, "No readings for this station yet."))
-    plot_levels(r, selected())
+    plot_levels(r, selected(), input$chart_mode %||% "annual")
   })
 
   output$summary <- renderText(describe_station(selected()))
+  output$coverage <- renderText(coverage_message(readings(), input$days))
+  output$freshness <- renderText(freshness_message(selected()$time))
 
   # ---- table ----
   output$table <- renderTable({

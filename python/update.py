@@ -18,14 +18,23 @@ import kiwis
 log = logging.getLogger("update")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    """Run the incremental ingestion pipeline.
+
+    ``argv`` makes command-line behaviour testable without changing the
+    process-wide arguments used by the normal script entry point.
+    """
     parser = argparse.ArgumentParser(description="Update Cairngorms river levels from SEPA")
     parser.add_argument("--days", type=int, default=7,
                         help="how far back to fetch for stations with no data yet (default 7)")
     parser.add_argument("--refresh-stations", action="store_true",
                         help="re-download the station list even if it is recent")
+    parser.add_argument("--backfill", action="store_true",
+                        help="fetch the full --days window even for stations with existing readings")
     parser.add_argument("--db", default=str(config.DB_PATH), help="path to the SQLite database")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.days < 1:
+        parser.error("--days must be positive")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     con = db.connect(args.db)
@@ -54,7 +63,7 @@ def main() -> int:
 
     for s in stations.itertuples(index=False):
         last = db.latest_timestamp(con, s.station_no)
-        since = last.replace(" ", "T") if last else default_since
+        since = last.replace(" ", "T") if last and not args.backfill else default_since
         try:
             readings = kiwis.get_levels(s.ts_id, since)
             added = db.insert_readings(con, s.station_no, readings)

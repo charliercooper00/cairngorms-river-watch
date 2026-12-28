@@ -1,0 +1,16 @@
+source("app/R/helpers.R")
+times <- as.POSIXct(c("2026-10-01 00:00:00", "2026-10-02 00:00:00"), tz = "UTC")
+r <- data.frame(time = times, level = c(0.50, 0.52))
+s <- data.frame(station_name = "Example", level = .52, pct_typical_range = 20,
+                trend = "Steady", change_3h = -.001, status = "Normal",
+                median_annual_min = .2, median_annual_max = 2.0)
+stopifnot(grepl("shorter", coverage_message(r, 7)))
+stopifnot(!grepl("shorter", coverage_message(r, 1)))
+stopifnot(grepl("Warning", freshness_message(times[2], times[2] + 4 * 3600)))
+stopifnot(!grepl("-0.00", describe_station(s), fixed = TRUE))
+stopifnot(grepl("0.20", describe_station(s), fixed = TRUE))
+annual <- ggplot2::ggplot_build(plot_levels(r, s, "annual"))
+recent <- ggplot2::ggplot_build(plot_levels(r, s, "recent"))
+stopifnot(length(annual$data) > length(recent$data))
+stopifnot(recent$layout$panel_params[[1]]$y.range[2] < 1)
+cat("Dashboard helper checks passed\n")

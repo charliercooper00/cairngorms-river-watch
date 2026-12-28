@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
 import config  # noqa: E402
 import db  # noqa: E402
 import kiwis  # noqa: E402
+import update  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -46,6 +47,26 @@ def test_parse_values_converts_timezones_to_utc():
 def test_parse_values_handles_empty_response():
     assert kiwis.parse_values([]).empty
     assert kiwis.parse_values([{"ts_id": "1", "data": []}]).empty
+
+
+def test_get_retries_a_transient_server_error(monkeypatch):
+    class Response:
+        def __init__(self, status, payload=None):
+            self.status_code, self._payload = status, payload
+            self.text = "temporary outage"
+
+        def json(self):
+            return self._payload
+
+    responses = [Response(500), Response(200, [{"ok": True}])]
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return responses.pop(0)
+
+    monkeypatch.setattr(kiwis, "_session", Session())
+    monkeypatch.setattr(kiwis.time, "sleep", lambda seconds: None)
+    assert kiwis._get({"request": "example"}) == [{"ok": True}]
 
 
 def _db_with_station(tmp_path):
@@ -108,3 +129,43 @@ def test_remove_stations_deletes_station_and_readings(tmp_path):
     assert db.remove_stations(con, ["Example Spey"]) == 1
     assert con.execute("SELECT COUNT(*) FROM readings WHERE station_no = '10002'").fetchone()[0] == 0
     assert con.execute("SELECT COUNT(*) FROM stations").fetchone()[0] == 1
+
+
+def test_update_logs_error_when_every_station_fetch_fails(tmp_path, monkeypatch):
+    """A failed API run is auditable and returns a non-zero exit status."""
+    stations = kiwis.filter_to_bbox(kiwis.parse_station_list(load("station_list.json")), config.BBOX)
+    monkeypatch.setattr(kiwis, "get_stage_stations", lambda: stations)
+
+    def fail_fetch(ts_id, since_utc):
+        raise kiwis.KiwisError("simulated service outage")
+
+    monkeypatch.setattr(kiwis, "get_levels", fail_fetch)
+    path = tmp_path / "failed-update.sqlite"
+    assert update.main(["--db", str(path), "--refresh-stations"]) == 1
+
+    con = db.connect(path)
+    status, station_count, rows, message = con.execute(
+        "SELECT status, stations, rows_inserted, message FROM fetch_log ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+    assert (status, station_count, rows) == ("error", 2, 0)
+    assert "simulated service outage" in message
+
+
+def test_backfill_requests_older_data_for_existing_station(tmp_path, monkeypatch):
+    stations = kiwis.filter_to_bbox(kiwis.parse_station_list(load("station_list.json")), config.BBOX).iloc[:1]
+    path = tmp_path / "backfill.sqlite"
+    con = db.connect(path)
+    db.upsert_stations(con, stations)
+    db.insert_readings(con, "10001", kiwis.parse_values(load("values.json")))
+    con.close()
+    requested = []
+    def fetch(ts_id, since):
+        requested.append(since)
+        return kiwis.parse_values(load("values.json"))
+    monkeypatch.setattr(kiwis, "get_levels", fetch)
+    assert update.main(["--db", str(path), "--days", "30", "--backfill"]) == 0
+    from datetime import datetime, timedelta, timezone
+    expected = datetime.now(timezone.utc) - timedelta(days=30)
+    assert abs((datetime.fromisoformat(requested[0]).replace(tzinfo=timezone.utc) - expected).total_seconds()) < 10
+    con = db.connect(path)
+    assert con.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 3

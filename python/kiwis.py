@@ -45,17 +45,34 @@ _session.headers.update({"User-Agent": config.USER_AGENT})
 
 
 def _get(params: dict):
-    """Send one request to KiWIS and return the decoded JSON."""
+    """Send one request to KiWIS and return decoded JSON.
+
+    A single retry is used for network failures and 5xx responses. KiWIS can
+    briefly return a datasource error while its upstream WAPI connection is
+    being re-established; client errors and API-reported errors are not
+    retried.
+    """
     query = {**config.BASE_PARAMS, **params}
-    response = _session.get(config.BASE_URL, params=query, timeout=config.REQUEST_TIMEOUT_SECONDS)
+    last_error = None
+    for attempt in range(config.REQUEST_RETRIES + 1):
+        try:
+            response = _session.get(config.BASE_URL, params=query, timeout=config.REQUEST_TIMEOUT_SECONDS)
+        except requests.RequestException as exc:
+            last_error = KiwisError(f"request failed: {exc}")
+        else:
+            if response.status_code == 200:
+                payload = response.json()
+                if isinstance(payload, dict) and payload.get("type") == "error":
+                    raise KiwisError(payload.get("message", str(payload)))
+                time.sleep(config.REQUEST_PAUSE_SECONDS)
+                return payload
+            last_error = KiwisError(f"HTTP {response.status_code}: {response.text[:300]}")
+            if response.status_code < 500:
+                raise last_error
+        if attempt < config.REQUEST_RETRIES:
+            time.sleep(config.RETRY_BACKOFF_SECONDS * (attempt + 1))
     time.sleep(config.REQUEST_PAUSE_SECONDS)
-    if response.status_code != 200:
-        raise KiwisError(f"HTTP {response.status_code}: {response.text[:300]}")
-    payload = response.json()
-    # KiWIS reports errors as a JSON object rather than an HTTP error code
-    if isinstance(payload, dict) and payload.get("type") == "error":
-        raise KiwisError(payload.get("message", str(payload)))
-    return payload
+    raise last_error
 
 
 # --------------------------------------------------------------------------

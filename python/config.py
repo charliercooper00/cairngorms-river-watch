@@ -28,6 +28,8 @@ BBOX = {
 # Be polite to a free public service
 REQUEST_PAUSE_SECONDS = 0.5
 REQUEST_TIMEOUT_SECONDS = 60
+REQUEST_RETRIES = 1
+RETRY_BACKOFF_SECONDS = 2
 USER_AGENT = "cairngorms-river-watch (personal portfolio project)"
 
 # Re-download the station list if it's older than this
