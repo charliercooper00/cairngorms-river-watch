@@ -62,6 +62,7 @@ def _get(params: dict):
         else:
             if response.status_code == 200:
                 payload = response.json()
+                # KiWIS reports errors as a JSON object rather than an HTTP error code
                 if isinstance(payload, dict) and payload.get("type") == "error":
                     raise KiwisError(payload.get("message", str(payload)))
                 time.sleep(config.REQUEST_PAUSE_SECONDS)
@@ -69,8 +70,10 @@ def _get(params: dict):
             last_error = KiwisError(f"HTTP {response.status_code}: {response.text[:300]}")
             if response.status_code < 500:
                 raise last_error
+
         if attempt < config.REQUEST_RETRIES:
             time.sleep(config.RETRY_BACKOFF_SECONDS * (attempt + 1))
+
     time.sleep(config.REQUEST_PAUSE_SECONDS)
     raise last_error
 

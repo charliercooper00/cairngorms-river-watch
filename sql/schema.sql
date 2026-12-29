@@ -85,9 +85,7 @@ with_trend AS (
            (SELECT r2.level
               FROM readings_clean r2
              WHERE r2.station_no = l.station_no
-               AND r2.timestamp_utc <= datetime(l.timestamp_utc, '-3 hours')
-             ORDER BY r2.timestamp_utc DESC
-             LIMIT 1) AS level_3h_ago
+               AND r2.timestamp_utc = datetime(l.timestamp_utc, '-3 hours')) AS level_3h_ago
     FROM latest l
 )
 SELECT s.station_no,
@@ -102,8 +100,8 @@ SELECT s.station_no,
        ROUND(t.level - t.level_3h_ago, 3) AS change_3h,
        CASE
            WHEN t.level_3h_ago IS NULL            THEN 'Unknown'
-           WHEN t.level - t.level_3h_ago >  0.02  THEN 'Rising'
-           WHEN t.level - t.level_3h_ago < -0.02  THEN 'Falling'
+           WHEN ROUND(t.level - t.level_3h_ago, 3) >  0.02  THEN 'Rising'
+           WHEN ROUND(t.level - t.level_3h_ago, 3) < -0.02  THEN 'Falling'
            ELSE 'Steady'
        END AS trend,
        CASE

@@ -19,7 +19,12 @@ def connect(db_path: Path = config.DB_PATH) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db_path)
     con.execute("PRAGMA foreign_keys = ON")
-    con.executescript(config.SCHEMA_PATH.read_text())
+    try:
+        # executescript commits any pending transaction before running its SQL.
+        con.executescript("BEGIN;\n" + config.SCHEMA_PATH.read_text() + "\nCOMMIT;")
+    except Exception:
+        con.close()  # Rolls back the entire schema change, including DROP VIEW.
+        raise
     return con
 
 

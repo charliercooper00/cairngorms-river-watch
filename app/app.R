@@ -9,18 +9,24 @@ library(dplyr)
 
 db_path <- find_database()
 
-ui <- page_sidebar(
+ui <- if (!file.exists(db_path)) {
+  page_fluid(
+    h2("Cairngorms River Watch"), h4("No database found"),
+    p("Check RIVERS_DB or run python python/update.py from the project folder, then restart Shiny.")
+  )
+} else page_sidebar(
   title = "Cairngorms River Watch",
   fillable = FALSE,
-  theme = bs_theme(bootswatch = "flatly"),
+  theme = bs_theme(bootswatch = "flatly", secondary = "#365665", info = "#176987"),
 
   sidebar = sidebar(
     width = 300,
+    strong(source_notice(db_path)),
     selectInput("catchment", "Catchment", choices = "All"),
     selectInput("station", "Station", choices = NULL),
     sliderInput("days", "Days to show", min = 1, max = 30, value = 7),
     radioButtons("chart_mode", "Chart mode", choices = c("Annual context" = "annual", "Recent changes" = "recent"), selected = "annual"),
-    downloadButton("download", "Download readings (CSV)"),
+    uiOutput("download_ui"),
     hr(),
     uiOutput("last_updated"),
     actionButton("refresh", "Reload dashboard data", icon = icon("rotate")),
@@ -30,7 +36,13 @@ ui <- page_sidebar(
       "can rise much faster than the gauged rivers. Data: SEPA.")
   ),
 
-  tags$head(tags$style(HTML(".value-box { min-height: 105px; } .value-box .value-box-area { padding-top: .6rem; padding-bottom: .6rem; }"))),
+  tags$head(tags$style(HTML("
+    .bslib-grid { padding-bottom: 1rem; }
+    .bslib-page-sidebar > .navbar { background-color: #264653 !important; }
+    #high_box > div, #rising_box > div { height: 100%; }
+    #table { overflow-x: auto; }
+    #freshness { font-weight: 600; }
+  "))),
   layout_columns(
     col_widths = c(3, 3, 3, 3),
     value_box("Stations with readings", textOutput("n_stations"), textOutput("n_monitored"), theme = "secondary"),
@@ -43,14 +55,15 @@ ui <- page_sidebar(
     card(card_header("Latest levels"), leafletOutput("map", height = 450)),
     card(card_header(textOutput("plot_title")),
          plotOutput("plot", height = 340),
-         textOutput("summary"), p(class = "small", textOutput("coverage")),
-         p(class = "small", role = "status", textOutput("freshness")))
+         textOutput("summary"), div(class = "small", textOutput("coverage")),
+         div(class = "small", role = "status", textOutput("freshness")))
   ),
-  card(card_header("All stations"), tableOutput("table"))
+  card(card_header("Stations with readings"), tableOutput("table"))
 )
 
 server <- function(input, output, session) {
 
+  if (!file.exists(db_path)) return()
   reload <- reactiveVal(0)
   observeEvent(input$refresh, reload(reload() + 1))
 
@@ -89,18 +102,21 @@ server <- function(input, output, session) {
 
   selected <- reactive({
     req(input$station)
-    filter(latest(), station_no == input$station)
+    filter(filtered(), station_no == input$station)
   })
 
   readings <- reactive({
-    req(input$station)
+    req(nrow(selected()) > 0)
     reload()
     get_readings(db_path, input$station, input$days)
   })
 
   # ---- value boxes ----
   output$n_stations  <- renderText(nrow(filtered()))
-  output$n_monitored <- renderText(paste("of", get_station_count(db_path, input$catchment), "monitored stations"))
+  output$n_monitored <- renderText({
+    reload()
+    paste("of", get_station_count(db_path, input$catchment), "monitored stations")
+  })
   output$high_box <- renderUI({ n <- sum(filtered()$status %in% c("High", "Very high")); value_box("High / very high", n, theme = if (n == 0) "secondary" else "warning") })
   output$rising_box <- renderUI({ n <- sum(filtered()$trend == "Rising"); value_box("Rising", n, theme = if (n == 0) "secondary" else "info") })
   output$latest_time <- renderText({ d <- filtered(); if (nrow(d) == 0) "—" else format(max(d$time), "%H:%M") })
@@ -118,7 +134,7 @@ server <- function(input, output, session) {
     d <- filtered()
     validate(need(nrow(d) > 0, "No usable readings yet. Check the latest pipeline run, then reload."))
     pal <- colorFactor(unname(STATUS_COLOURS), levels = names(STATUS_COLOURS))
-    leaflet(d) |>
+    map <- leaflet(d) |>
       addProviderTiles(providers$OpenTopoMap) |>
       addCircleMarkers(
         lng = ~longitude, lat = ~latitude, layerId = ~station_no,
@@ -126,8 +142,9 @@ server <- function(input, output, session) {
         fillColor = ~pal(status), fillOpacity = 0.9,
         label = ~sprintf("%s: %.2f m %s (%s)", station_name, level, arrow, status)
       ) |>
-      addLegend("bottomright", pal = pal, values = ~status, title = "Status", opacity = 0.9) |>
-      fitBounds(min(d$longitude), min(d$latitude), max(d$longitude), max(d$latitude))
+      addLegend("bottomright", pal = pal, values = ~status, title = "Status", opacity = 0.9)
+    if (nrow(d) == 1) return(setView(map, d$longitude, d$latitude, zoom = 11))
+    fitBounds(map, min(d$longitude), min(d$latitude), max(d$longitude), max(d$latitude))
   })
 
   # ---- time series ----
@@ -137,6 +154,7 @@ server <- function(input, output, session) {
   })
 
   output$plot <- renderPlot({
+    validate(need(nrow(filtered()) > 0, "No observations to plot."))
     r <- readings()
     validate(need(nrow(r) > 0, "No readings for this station yet."))
     plot_levels(r, selected(), input$chart_mode %||% "annual")
@@ -144,7 +162,11 @@ server <- function(input, output, session) {
 
   output$summary <- renderText(describe_station(selected()))
   output$coverage <- renderText(coverage_message(readings(), input$days))
-  output$freshness <- renderText(freshness_message(selected()$time))
+  output$freshness <- renderText({
+    if (basename(db_path) == "demo.sqlite") return("Simulated observations for demonstration only.")
+    invalidateLater(60000, session)
+    freshness_message(selected()$time)
+  })
 
   # ---- table ----
   output$table <- renderTable({
@@ -161,6 +183,9 @@ server <- function(input, output, session) {
   })
 
   # ---- download ----
+  output$download_ui <- renderUI({
+    if (nrow(filtered())) downloadButton("download", "Download readings (CSV)")
+  })
   output$download <- downloadHandler(
     filename = function() {
       sprintf("%s_last_%sd_levels.csv", gsub("[^A-Za-z0-9]+", "_", selected()$station_name), input$days)

@@ -1,58 +1,56 @@
 # Cairngorms River Watch
 
-An environmental data pipeline and R Shiny dashboard for recent river-stage observations around the Cairngorms. It demonstrates API ingestion, validation, SQLite/SQL, automated tests and an interactive interface.
+Explore how river levels change across the Cairngorms and surrounding glens. A Python pipeline collects 15-minute gauge observations from SEPA, SQLite calculates station trends and an R Shiny app maps the results.
 
-I ran and validated the pipeline, carried out data-quality checks and am extending it myself.
+[Explore the archived dashboard](https://01a2bcca-4c43-bf95-4a82-d85064949240.share.connect.posit.cloud/) · Fixed snapshot from 28 December 2026. It does not refresh.
 
-> Gauge levels are contextual planning information, not a river-crossing, navigation or safety decision tool. The app reports SEPA observations; it does not forecast or validate measurements.
+![River Watch showing 26 reporting gauges and 15 days of river levels at Boat of Garten, ending 28 December 2026](docs/dashboard.png)
 
-## Architecture
+At Boat of Garten, the level rose from roughly 0.65 m to 1.4 m in late December. Select **Recent changes** to see the shape of the rise, then **Annual context** to compare it with the gauge’s median annual minimum and maximum. Gauge heights are local measurements, so the same height can mean different things at different stations.
 
-```text
-SEPA KiWIS API -> Python ingestion -> SQLite -> R Shiny dashboard
-```
+## From gauge to chart
 
-The pipeline discovers river-level stations in a WGS84 bounding box, fetches readings incrementally and records every run. SQLite retains raw readings plus cleaned/latest-status views; Shiny opens its database read-only.
+- **[Python](python/update.py)** selects river gauges within a [WGS84 bounding box](python/config.py), normalises timestamps to UTC and requests new readings from each station’s last stored time. Station failures are logged so other gauges can still update.
+- **[SQLite](sql/schema.sql)** keeps one row per station and timestamp. A view excludes missing levels and isolated reversals of more than 0.3 m on both sides. This heuristic can also hide genuine short peaks. The underlying readings remain available.
+- **[Shiny](app/app.R)** opens SQLite read-only. Filter by catchment or select a map marker. The chart and CSV use the same cleaned observations, counting back from the selected gauge’s latest reading. A warning appears after three hours. Gaps can occur within the displayed period.
 
-## Data quality and verification
+The trend compares readings exactly three hours apart. A change greater than 20 mm counts as rising or falling. Status bands use the gauge’s median annual minimum, midpoint and median annual maximum as boundaries. These are descriptive categories, not official flood warnings or guidance for crossing rivers.
 
-Data use SEPA's open [Time Series Data Service](https://timeseriesdoc.sepa.org.uk/api-documentation/) 15-minute stage series. Timestamps are converted to UTC, `(station_no, timestamp_utc)` is the readings primary key, and missing readings are retained raw but omitted from status views. A transparent single-point spike heuristic is used only in `readings_clean`.
+## Run locally
 
-Local verification: **12 Python tests passed**, alongside R dashboard helper and real-database server checks. A 30-day backfill on 28 December 2026 added 70,164 readings from 26 stations; Littlemill returned no readings. Existing rows were retained without duplicates.
-
-SEPA describes quality code **254 as unchecked**: recent hydrometric observations normally have this code until manual quality control. It does not mean a reading has passed quality assurance. See [SEPA's data-validity guidance](https://timeseriesdoc.sepa.org.uk/api-documentation/before-you-start/how-data-validity-may-change/).
-
-## Setup
+Use Python 3.12 and R 4.4 or later. From the repository root on macOS or Linux, create a virtual environment and generate synthetic data without contacting SEPA.
 
 ```sh
-uv venv .venv --python 3.12
-uv pip install -r requirements.txt
-./.venv/bin/python -m pytest -q
-./.venv/bin/python python/update.py --days 30
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python python/make_demo_data.py
+Rscript -e 'install.packages(c("shiny","bslib","leaflet","ggplot2","dplyr","DBI","RSQLite"), repos="https://cloud.r-project.org")'
+RIVERS_DB="$PWD/data/demo.sqlite" Rscript -e 'shiny::runApp("app", launch.browser=TRUE)'
 ```
 
-`data/rivers.sqlite` is local and ignored by Git. To make clearly labelled synthetic demonstration data, run `./.venv/bin/python python/make_demo_data.py`.
-
-To fetch older observations for stations that already have readings, run `./.venv/bin/python python/update.py --days 30 --backfill`. Without `--backfill`, `--days` applies only to stations with no existing readings; other stations update forward from their newest stored timestamp. Repeated backfills skip existing keys and do not update revised historical values.
-
-The chart and CSV use the same selected readings, counting backwards from each station's latest available observation. The displayed start/end coverage is not a guarantee of continuous data. Annual context shows annual reference lines; Recent changes zooms to the measurements. A warning appears when the selected station's newest observation is more than three hours old. The pipeline run time is an update attempt, not the observation time; the station count distinguishes monitored gauges from those with usable readings.
-
-Install the R packages once:
-
-```r
-install.packages(c("shiny", "bslib", "leaflet", "ggplot2", "dplyr", "DBI", "RSQLite"))
-```
-
-Run the dashboard against the real local database:
+For real observations, stop Shiny and run the following with the environment active. Map tiles require internet access in both modes.
 
 ```sh
-RIVERS_DB="$PWD/data/rivers.sqlite" Rscript -e 'shiny::runApp("app", host = "127.0.0.1", port = 8765, launch.browser = TRUE)'
+python python/update.py --days 30
+Rscript -e 'shiny::runApp("app", launch.browser=TRUE)'
 ```
 
-Visit <http://127.0.0.1:8765>. The dashboard gives an explicit no-usable-readings state and last pipeline status if an upstream API failure occurs.
+The app prefers `data/rivers.sqlite` over `data/demo.sqlite`. Set `RIVERS_DB` to an absolute path to override this, and `RIVERS_ARCHIVED=1` for a fixed SEPA snapshot. Databases stay outside Git.
 
-## Public demonstration
+Run `python python/update.py` to fetch newer observations, then reload the dashboard data. Use `--days 30 --backfill` to fill gaps in the last 30 days. Existing keys are skipped, so later SEPA revisions are not incorporated automatically.
 
-Posit Connect Cloud offers a free public portfolio tier with limited usage credits and GitHub deployment; scheduled publishing is a paid feature. A simple free demonstration can bundle a time-stamped SQLite snapshot with the app and be manually redeployed after refreshing it. SQLite and app dependencies must be packaged inside the deployed app directory and tested on the host; this is not yet configured or deployed. For automatic updates, use a separate scheduled ingestion job and persistent externally hosted data, or investigate a scheduled publishing plan. See [Connect Cloud plans](https://connect.posit.cloud/plans?feature=scheduling) and [storage guidance](https://docs.posit.co/shinyapps.io/guide/storage/index.html).
+## Tests
 
-A real-data screenshot remains pending the next manual browser launch; it should show the visible “Last pipeline run” time and have descriptive alt text.
+```sh
+python -m pytest -q
+Rscript tests/test_dashboard.R
+```
+
+[GitHub Actions](.github/workflows/test.yml) runs offline Python pipeline tests and R checks for chart modes, coverage and observation notices.
+
+## Data and attribution
+
+Contains public sector information from the Scottish Environment Protection Agency ([SEPA Time Series Data Service](https://timeseriesdoc.sepa.org.uk/)) licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/). Recent observations are provisional. [Quality code 254 means unchecked](https://timeseriesdoc.sepa.org.uk/api-documentation/before-you-start/how-data-validity-may-change/).
+
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), SRTM. Map style © [OpenTopoMap](https://opentopomap.org/) ([CC BY-SA](https://creativecommons.org/licenses/by-sa/3.0/)).

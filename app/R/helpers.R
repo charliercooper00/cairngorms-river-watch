@@ -13,18 +13,17 @@ STATUS_COLOURS <- c(
 
 TREND_ARROWS <- c(Rising = "↑", Falling = "↓", Steady = "→", Unknown = "")
 
-# Use RIVERS_DB if set, else the live database, else the demo one
 find_database <- function() {
-  candidates <- c(
-    Sys.getenv("RIVERS_DB", unset = NA),
-    file.path("..", "data", "rivers.sqlite"),
-    file.path("..", "data", "demo.sqlite")
-  )
-  candidates <- candidates[!is.na(candidates) & file.exists(candidates)]
-  if (length(candidates) == 0) {
-    stop("No database found. Run `python python/update.py` (or make_demo_data.py) first.")
-  }
-  candidates[[1]]
+  path <- Sys.getenv("RIVERS_DB")
+  if (nzchar(path)) return(path)
+  paths <- file.path("..", "data", c("rivers.sqlite", "demo.sqlite"))
+  paths[file.exists(paths)][1]
+}
+
+source_notice <- function(path, archived = Sys.getenv("RIVERS_ARCHIVED") == "1") {
+  if (basename(path) == "demo.sqlite") return("Synthetic demonstration · Simulated readings")
+  if (archived || basename(path) == "snapshot.sqlite") return("Archived SEPA snapshot · No live updates")
+  "SEPA observations · Stored locally"
 }
 
 with_db <- function(path, f) {
@@ -90,7 +89,7 @@ freshness_message <- function(time, now = Sys.time()) {
   if (length(time) == 0 || is.na(time)) return("No observation available.")
   age <- as.numeric(difftime(now, time, units = "hours"))
   if (age > 3) sprintf("Warning: this station's latest observation is %.1f hours old.", age)
-  else "Observation is less than 3 hours old."
+  else "Observation is at most 3 hours old."
 }
 
 # Plain-English summary for the selected station
@@ -99,7 +98,7 @@ describe_station <- function(row) {
   pct <- if (is.na(row$pct_typical_range)) "" else
     sprintf(" (%s%% of its typical annual range)", row$pct_typical_range)
   movement <- if (is.na(row$change_3h)) "without a 3-hour comparison" else
-    sprintf("%s (%+.2f m in 3 h)", tolower(row$trend), if (abs(row$change_3h) < 0.005) 0 else row$change_3h)
+    sprintf("%s (%+d mm in 3 h)", tolower(row$trend), round(1000 * row$change_3h))
   sprintf(
     "%s is at %.2f m%s and is %s. Status: %s. Median annual minimum: %s m; maximum: %s m.",
     row$station_name, row$level, pct, movement, row$status,
@@ -114,11 +113,14 @@ plot_levels <- function(readings, station, mode = "annual") {
     ggplot2::labs(x = NULL, y = "River level (m)") +
     ggplot2::theme_minimal(base_size = 13)
 
+  if (nrow(readings) == 1) p <- p + ggplot2::geom_point(colour = "#264653", size = 2)
   refs <- c("Median annual min" = station$median_annual_min,
             "Median annual max" = station$median_annual_max)
+  if (nrow(readings) == 1) p <- p + ggplot2::geom_point(colour = "#264653", size = 2)
   refs <- refs[!is.na(refs)]
   if (mode == "annual" && length(refs) > 0) {
     p <- p +
+      ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(.05, .10))) +
       ggplot2::geom_hline(yintercept = refs, linetype = "dashed", colour = "grey50") +
       ggplot2::annotate("text", x = min(readings$time), y = refs, label = names(refs),
                         hjust = 0, vjust = -0.4, size = 3.2, colour = "grey40")

@@ -169,3 +169,33 @@ def test_backfill_requests_older_data_for_existing_station(tmp_path, monkeypatch
     assert abs((datetime.fromisoformat(requested[0]).replace(tzinfo=timezone.utc) - expected).total_seconds()) < 10
     con = db.connect(path)
     assert con.execute("SELECT COUNT(*) FROM readings").fetchone()[0] == 3
+
+
+def test_failed_schema_refresh_preserves_views(tmp_path, monkeypatch):
+    import sqlite3
+    import pytest
+
+    con = _db_with_station(tmp_path)
+    db.insert_readings(con, "10001", kiwis.parse_values(load("values.json")))
+    expected = con.execute("SELECT * FROM latest_status").fetchall()
+    con.close()
+    broken = tmp_path / "broken.sql"
+    broken.write_text("DROP VIEW latest_status; DROP VIEW readings_clean; INVALID;")
+    monkeypatch.setattr(config, "SCHEMA_PATH", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        db.connect(tmp_path / "test.sqlite")
+    con = sqlite3.connect(tmp_path / "test.sqlite")
+    assert expected and con.execute("SELECT * FROM latest_status").fetchall() == expected
+    con.close()
+
+
+def test_schema_refresh_keeps_rows_and_requires_exact_trend_interval(tmp_path):
+    con = _db_with_station(tmp_path)
+    con.executemany("INSERT INTO readings VALUES ('10001', ?, ?, 254)", [
+        ("2026-10-26 05:45:00", 0.4), ("2026-10-26 09:00:00", 0.9)])
+    con.commit()
+    con.close()
+    con = db.connect(tmp_path / "test.sqlite")
+    assert con.execute("SELECT count(*) FROM readings").fetchone() == (2,)
+    assert con.execute("SELECT trend, change_3h FROM latest_status").fetchone() == ("Unknown", None)
+    con.close()

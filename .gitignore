@@ -1,4 +1,4 @@
-data/*.sqlite
+*.sqlite*
 __pycache__/
 .pytest_cache/
 .Rproj.user/
@@ -6,3 +6,8 @@ __pycache__/
 *.Rproj
 .venv/
 .DS_Store
+
+*.db
+*.db-*
+__MACOSX/
+._*
